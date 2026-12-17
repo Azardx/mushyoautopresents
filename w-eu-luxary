@@ -101,8 +101,8 @@ Tabs.Main:AddButton({
     Callback = function() running = false end
 })
 Tabs.Settings:AddParagraph({
-    Title = "Desempenho",
-    Content = "Sem efeito de blur e sem atualizações a cada frame."
+    Title = "Feito por Luxary",
+    Content = "Totalmente opensource."
 })
 local menuKey = Enum.KeyCode.LeftAlt
 Tabs.Settings:AddKeybind("MenuKey", {
