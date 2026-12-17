@@ -115,8 +115,12 @@ Tabs.Settings:AddKeybind("MenuKey", {
 })
 connectSignal(UserInputService.InputBegan, function(input)
     if UserInputService:GetFocusedTextBox() then return end
-    if input.KeyCode == menuKey and Fluent.GUI then
-        Fluent.GUI.Enabled = not Fluent.GUI.Enabled
+    if input.KeyCode == menuKey then
+        if Window.Minimized then
+            Window:Maximize()
+        elseif Fluent.GUI then
+            Fluent.GUI.Enabled = not Fluent.GUI.Enabled
+        end
     end
 end)
 Window:SelectTab(1)
