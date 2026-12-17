@@ -8,6 +8,10 @@ local LiveState = STATE
 local ExecutorEnv = getgenv()
 local RuntimeKey = "__MushYOChristmasCollector"
 local previousRuntime = ExecutorEnv[RuntimeKey]
+if previousRuntime and previousRuntime.alive and previousRuntime.reopen then
+    pcall(previousRuntime.reopen)
+    return
+end
 if previousRuntime and previousRuntime.cleanup then
     pcall(previousRuntime.cleanup)
 end
@@ -123,6 +127,13 @@ connectSignal(UserInputService.InputBegan, function(input)
         end
     end
 end)
+Runtime.reopen = function()
+    if Window.Minimized then
+        Window:Maximize()
+    elseif Fluent.GUI then
+        Fluent.GUI.Enabled = true
+    end
+end
 Window:SelectTab(1)
 
 local function rootPart()
