@@ -1,2 +1,0 @@
-# mushyoautopresents
-sei nao caraD
