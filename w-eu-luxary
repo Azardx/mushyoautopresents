@@ -5,7 +5,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 local LocalPlayer = Players.LocalPlayer
 local LiveState = STATE
-local ExecutorEnv = getgenv()
+local ExecutorEnv = getscriptglobals().shared
 local RuntimeKey = "__MushYOChristmasCollector"
 local previousRuntime = ExecutorEnv[RuntimeKey]
 if previousRuntime and previousRuntime.alive and previousRuntime.reopen then
