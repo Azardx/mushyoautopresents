@@ -33,8 +33,12 @@ local function connectSignal(signal, callback)
     return connection
 end
 
-local running, autoDeposit, busy = false, false, false
+local running, holdRunning, autoDeposit, busy = false, true, false, false
 local nextDepositAt = 0
+local dropCollected = 0
+local dropFirstSeen = setmetatable({}, {__mode = "k"})
+local dropDone = setmetatable({}, {__mode = "k"})
+local dropRetryAt = setmetatable({}, {__mode = "k"})
 local BattlepassController = require(ReplicatedStorage.Client.Controllers.Battlepass)
 local function getGiftCount()
     local ok, value = pcall(function()
@@ -52,7 +56,7 @@ if not ok or not Fluent then error("Fluent não carregou: " .. tostring(err)) en
 local Window = Fluent:CreateWindow({
     Title = "MushYO Christmas", SubTitle = "Present collector",
     TabWidth = 145, Size = UDim2.fromOffset(430, 300),
-    Acrylic = false, Theme = "Dark"
+    Acrylic = false, Theme = "Dark", MinimizeKey = Enum.KeyCode.LeftControl
 })
 local Tabs = {
     Main = Window:AddTab({Title = "Coleta", Icon = "gift"}),
@@ -67,11 +71,15 @@ end
 
 Tabs.Main:AddParagraph({
     Title = "Presentes de Natal",
-    Content = "Os presentes aparecem pelo mapa. Ligue a busca e acompanhe a contagem abaixo."
+    Content = "Os presentes aparecem pelo mapa. Ligue a busca e acompanhe a contagem abaixo. Presentes que caem do céu pedem segurar E."
 })
 local Counter = Tabs.Main:AddParagraph({
     Title = "🎁 Pegos nesta sessão",
     Content = tostring(getGiftCount()) .. " presentes disponíveis."
+})
+local DropCounter = Tabs.Main:AddParagraph({
+    Title = "Presentes com E pegos",
+    Content = "0 coletados nesta sessão."
 })
 Tabs.Main:AddToggle("AutoCollect", {
     Title = "Buscar presentes",
@@ -80,6 +88,15 @@ Tabs.Main:AddToggle("AutoCollect", {
     Callback = function(value)
         running = value
         notify("Coleta", value and "Iniciada" or "Parada")
+    end
+})
+Tabs.Main:AddToggle("AutoHoldDrops", {
+    Title = "Presentes com E",
+    Description = "Vai até os presentes que caem do céu e segura E automaticamente até coletar.",
+    Default = true,
+    Callback = function(value)
+        holdRunning = value
+        notify("Presentes com E", value and "Coleta iniciada" or "Coleta parada")
     end
 })
 Tabs.Main:AddToggle("AutoDeposit", {
@@ -97,12 +114,15 @@ Tabs.Main:AddButton({
 })
 Tabs.Main:AddButton({
     Title = "Pausar busca",
-    Description = "Para de procurar presentes.",
-    Callback = function() running = false end
+    Description = "Para a coleta de todos os presentes.",
+    Callback = function()
+        running = false
+        holdRunning = false
+    end
 })
 Tabs.Settings:AddParagraph({
-    Title = "Feito por Luxary",
-    Content = "Totalmente opensource."
+    Title = "Desempenho",
+    Content = "Sem efeito de blur e sem atualizações a cada frame."
 })
 local menuKey = Enum.KeyCode.LeftAlt
 Tabs.Settings:AddKeybind("MenuKey", {
@@ -121,7 +141,10 @@ connectSignal(UserInputService.InputBegan, function(input)
     if UserInputService:GetFocusedTextBox() then return end
     if input.KeyCode == menuKey then
         if Window.Minimized then
-            Window:Maximize()
+            Window:Minimize()
+            if Fluent.GUI then
+                Fluent.GUI.Enabled = true
+            end
         elseif Fluent.GUI then
             Fluent.GUI.Enabled = not Fluent.GUI.Enabled
         end
@@ -129,8 +152,9 @@ connectSignal(UserInputService.InputBegan, function(input)
 end)
 Runtime.reopen = function()
     if Window.Minimized then
-        Window:Maximize()
-    elseif Fluent.GUI then
+        Window:Minimize()
+    end
+    if Fluent.GUI then
         Fluent.GUI.Enabled = true
     end
 end
@@ -186,6 +210,149 @@ local function collect(item)
     return false
 end
 
+local function dropPart(model)
+    return model and model:FindFirstChild("Present", true)
+end
+
+local function getDropPresents()
+    local folder = Workspace:FindFirstChild("PresentDrops")
+    local list = {}
+    if not folder then return list end
+    for _, model in ipairs(folder:GetChildren()) do
+        if model:IsA("Model") and not dropDone[model] and os.clock() >= (dropRetryAt[model] or 0) then
+            local prompt = model:FindFirstChildWhichIsA("ProximityPrompt", true)
+            if prompt and prompt.Enabled then
+                if not dropFirstSeen[model] then
+                    dropFirstSeen[model] = os.clock()
+                end
+                table.insert(list, model)
+            end
+        end
+    end
+    return list
+end
+
+local function markDropCollected(model)
+    if dropDone[model] then return end
+    dropDone[model] = true
+    dropCollected = dropCollected + 1
+    DropCounter:SetDesc(tostring(dropCollected) .. " coletados nesta sessão.")
+    Counter:SetDesc(tostring(getGiftCount()) .. " presentes disponíveis.")
+end
+
+local function collectDrop(model)
+    local folder = Workspace:FindFirstChild("PresentDrops")
+    local root = rootPart()
+    if not folder or not root or not model or model.Parent ~= folder then return false end
+    if not dropFirstSeen[model] then
+        dropFirstSeen[model] = os.clock()
+    end
+
+    local readyAt = dropFirstSeen[model] + 0.15
+    while holdRunning and isAlive() and model.Parent == folder and os.clock() < readyAt do
+        if not root.Parent then return false end
+        task.wait(0.05)
+    end
+    if not holdRunning or not isAlive() or model.Parent ~= folder then return false end
+    local origin = root.CFrame
+    local function restoreOrigin()
+        if root.Parent then
+            root.CFrame = origin
+        end
+    end
+
+    local function pin()
+        if not root.Parent then return nil end
+        local part = dropPart(model)
+        local prompt = part and part:FindFirstChildOfClass("ProximityPrompt")
+        if not part or not part.Parent or not prompt then return nil end
+        root.CFrame = CFrame.new(part.Position + Vector3.new(0, 3, 0))
+        root.AssemblyLinearVelocity = Vector3.zero
+        root.AssemblyAngularVelocity = Vector3.zero
+        return prompt
+    end
+
+    local prompt = pin()
+    if not prompt then return false end
+    task.wait(0.05)
+    if model.Parent ~= folder then
+        restoreOrigin()
+        markDropCollected(model)
+        return true
+    end
+
+    local function stayNear(seconds)
+        local deadline = os.clock() + seconds
+        while os.clock() < deadline do
+            if not holdRunning or not isAlive() or model.Parent ~= folder or not root.Parent then
+                return false
+            end
+            pin()
+            task.wait(0.05)
+        end
+        return true
+    end
+
+    if not stayNear(1.2) then
+        restoreOrigin()
+        if model.Parent ~= folder then
+            markDropCollected(model)
+            return true
+        end
+        return false
+    end
+    if model.Parent ~= folder then
+        restoreOrigin()
+        markDropCollected(model)
+        return true
+    end
+
+    prompt = pin()
+    if not prompt then
+        restoreOrigin()
+        return false
+    end
+    local hold = math.max(tonumber(prompt.HoldDuration) or 1, 0.1)
+    local triggered = false
+    local connection = prompt.Triggered:Connect(function(player)
+        if player == LocalPlayer then triggered = true end
+    end)
+    local startedAt = os.clock()
+    local began = pcall(function() prompt:InputHoldBegin() end)
+    if not began then
+        pcall(function() connection:Disconnect() end)
+        restoreOrigin()
+        return false
+    end
+
+    while holdRunning and isAlive() and model.Parent == folder and not triggered and os.clock() < startedAt + hold + 0.7 do
+        if not root.Parent then break end
+        pin()
+        task.wait(0.05)
+    end
+    if triggered then
+        local removeBy = os.clock() + 1.5
+        while holdRunning and isAlive() and model.Parent == folder and os.clock() < removeBy do
+            if not root.Parent then break end
+            pin()
+            task.wait(0.05)
+        end
+    end
+    pcall(function() connection:Disconnect() end)
+    local collected = model.Parent ~= folder
+    restoreOrigin()
+    if collected then
+        dropRetryAt[model] = nil
+        markDropCollected(model)
+        return true
+    end
+    dropRetryAt[model] = os.clock() + 0.4
+    if model.Parent == folder and prompt.Parent then
+        pcall(function() prompt:InputHoldEnd() end)
+    end
+    return false
+end
+
 local function deposit()
     if not autoDeposit then return false end
     local npcFolder = Workspace:FindFirstChild("NPCS")
@@ -217,6 +384,7 @@ end
 local function cleanup()
     Runtime.alive = false
     running = false
+    holdRunning = false
     for _, connection in ipairs(Runtime.connections) do
         pcall(function() connection:Disconnect() end)
     end
@@ -230,22 +398,36 @@ end
 
 task.spawn(function()
     while isAlive() and not Fluent.Unloaded do
-        if running and not busy then
+        if (running or holdRunning) and not busy then
             busy = true
             local success, problem = pcall(function()
-                local list = getPickups()
                 local root = rootPart()
-                if root and #list > 0 then
-                    table.sort(list, function(a, b)
+                if not root then
+                    task.wait(0.3)
+                    return
+                end
+                local drops = holdRunning and getDropPresents() or {}
+                local pickups = running and getPickups() or {}
+                if autoDeposit and getGiftCount() >= 100 and (#drops > 0 or #pickups > 0) then
+                    if os.clock() >= nextDepositAt then
+                        deposit()
+                    else
+                        task.wait(0.2)
+                    end
+                elseif #drops > 0 then
+                    table.sort(drops, function(a, b)
+                        local pa, pb = dropPart(a), dropPart(b)
+                        if not pa or not pb then return pa ~= nil end
+                        return (pa.Position - root.Position).Magnitude < (pb.Position - root.Position).Magnitude
+                    end)
+                    collectDrop(drops[1])
+                elseif #pickups > 0 then
+                    table.sort(pickups, function(a, b)
                         return (a.Position - root.Position).Magnitude < (b.Position - root.Position).Magnitude
                     end)
-                    if autoDeposit and getGiftCount() >= 100 then
-                        if os.clock() >= nextDepositAt then deposit() end
-                    else
-                        collect(list[1])
-                    end
+                    collect(pickups[1])
                 else
-                    task.wait(0.5)
+                    task.wait(0.15)
                 end
             end)
             if not success then
@@ -254,9 +436,9 @@ task.spawn(function()
             end
             busy = false
         else
-            task.wait(0.25)
+            task.wait(0.1)
         end
     end
 end)
 
-notify("MushYO Christmas", "Carregado. Ative Coletar automaticamente para iniciar.")
+notify("MushYO Christmas", "Carregado. Coleta de presentes com E ativa.")
