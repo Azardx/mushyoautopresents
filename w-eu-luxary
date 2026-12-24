@@ -74,7 +74,7 @@ end
 local Window = Fluent:CreateWindow({
     Title = "MushYO Christmas", SubTitle = "Present collector",
     TabWidth = 145, Size = UDim2.fromOffset(430, 300),
-    Acrylic = false, Theme = "Dark", MinimizeKey = Enum.KeyCode.LeftControl
+    Acrylic = false, Theme = "Dark", MinimizeKey = {Name = "LeftAlt"}
 })
 local Tabs = {
     Main = Window:AddTab({Title = "Coleta", Icon = "gift"}),
@@ -182,6 +182,7 @@ Tabs.Settings:AddKeybind("MenuKey", {
     ChangedCallback = function(newKey)
         if typeof(newKey) == "EnumItem" and newKey.EnumType == Enum.KeyCode then
             menuKey = newKey
+            Fluent.MinimizeKey = {Name = newKey.Name}
         end
     end
 })
