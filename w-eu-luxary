@@ -40,6 +40,11 @@ local dropCollected = 0
 local dropFirstSeen = setmetatable({}, {__mode = "k"})
 local dropDone = setmetatable({}, {__mode = "k"})
 local dropRetryAt = setmetatable({}, {__mode = "k"})
+local autoMask, autoDeathBook = false, false
+local lootTargets = {mask = {}, book = {}}
+local lootRetryAt = setmetatable({}, {__mode = "k"})
+local lootWarned = setmetatable({}, {__mode = "k"})
+local lootNextScanAt = 0
 
 local BattlepassController
 local okModule, moduleResult = pcall(function()
@@ -134,6 +139,28 @@ local AutoHoldToggle = Tabs.Main:AddToggle("AutoHoldDrops", {
         end
     end
 })
+local AutoMaskToggle = Tabs.Main:AddToggle("AutoMask", {
+    Title = "Auto pegar máscara",
+    Description = "Pega a máscara quando ela aparecer. Não tenta se você já estiver com uma no inventário.",
+    Default = false,
+    Callback = function(value)
+        autoMask = value
+        if uiReady and not pausing then
+            notify("Máscara", value and "Busca iniciada" or "Busca parada")
+        end
+    end
+})
+local AutoDeathBookToggle = Tabs.Main:AddToggle("AutoDeathBook", {
+    Title = "Auto pegar Death Book",
+    Description = "Pega o Death Book quando ele aparecer. Não tenta enquanto você estiver com o Death Note.",
+    Default = false,
+    Callback = function(value)
+        autoDeathBook = value
+        if uiReady and not pausing then
+            notify("Death Book", value and "Busca iniciada" or "Busca parada")
+        end
+    end
+})
 Tabs.Main:AddToggle("AutoDeposit", {
     Title = "Entrega automática (100)",
     Description = "Quando ligada, leva os presentes ao Papai Noel a cada 100 coletados.",
@@ -156,12 +183,16 @@ Tabs.Main:AddButton({
     Title = "Pausar busca",
     Description = "Para a coleta de todos os presentes.",
     Callback = function()
-        local wasActive = running or holdRunning
+        local wasActive = running or holdRunning or autoMask or autoDeathBook
         pausing = true
         running = false
         holdRunning = false
+        autoMask = false
+        autoDeathBook = false
         setToggle(AutoCollectToggle, false)
         setToggle(AutoHoldToggle, false)
+        setToggle(AutoMaskToggle, false)
+        setToggle(AutoDeathBookToggle, false)
         pausing = false
         if wasActive then
             notify("Coleta", "Pausada")
@@ -213,6 +244,51 @@ uiReady = true
 local function rootPart()
     local char = LocalPlayer.Character
     return char and char:FindFirstChild("HumanoidRootPart")
+end
+
+local function normalizeName(value)
+    return string.lower(string.gsub(value, "[%s_%-]", ""))
+end
+
+local function containerHasTool(container, key)
+    if not container then return false end
+    for _, item in container:GetDescendants() do
+        if item:IsA("Tool") and normalizeName(item.Name) == key then
+            return true
+        end
+    end
+    return false
+end
+
+local function hasTool(key)
+    return containerHasTool(LocalPlayer:FindFirstChild("Backpack"), key)
+        or containerHasTool(LocalPlayer.Character, key)
+end
+
+local function hasMaskTool()
+    return hasTool("impostormask")
+end
+
+local function hasDeathNote()
+    return hasTool("deathnote")
+end
+
+local function leaveSeat(humanoid)
+    if not humanoid or not humanoid.Parent then return end
+    if not (humanoid.Sit or humanoid.SeatPart) then return end
+    pcall(function()
+        humanoid.Jump = true
+    end)
+    local standBy = os.clock() + 0.5
+    while (humanoid.Sit or humanoid.SeatPart) and os.clock() < standBy do
+        task.wait(0.02)
+    end
+    if humanoid.Sit or humanoid.SeatPart then
+        pcall(function()
+            humanoid.Sit = false
+        end)
+        task.wait(0.05)
+    end
 end
 
 local PickupOffsets = {
@@ -373,20 +449,8 @@ local function collectDrop(model)
     end
 
     local ok, problem = pcall(function()
-        if humanoid and humanoid.Parent and (humanoid.Sit or humanoid.SeatPart) then
-            pcall(function()
-                humanoid.Jump = true
-            end)
-            local standBy = os.clock() + 0.5
-            while (humanoid.Sit or humanoid.SeatPart) and os.clock() < standBy do
-                task.wait(0.02)
-            end
-            if humanoid.Sit or humanoid.SeatPart then
-                pcall(function()
-                    humanoid.Sit = false
-                end)
-                task.wait(0.05)
-            end
+        if humanoid and humanoid.Parent then
+            leaveSeat(humanoid)
         end
         local prompt = pin()
         if not prompt then
@@ -467,6 +531,211 @@ local function collectDrop(model)
     return false
 end
 
+local PickupLootable
+local blinkWarned = false
+
+local function getPickupLootable()
+    if PickupLootable then return PickupLootable end
+    local ok, result = pcall(function()
+        return require(ReplicatedStorage.Blink.Client)
+    end)
+    local lootable = ok and result and result.Lootable
+    local pickup = lootable and lootable.PickupLootable
+    if pickup then
+        PickupLootable = pickup
+        return pickup
+    end
+    if not blinkWarned then
+        blinkWarned = true
+        warn("Blink/Lootable indisponível: " .. tostring(result))
+    end
+    return nil
+end
+
+local function lootKeyOf(model)
+    local toolName = model and model:GetAttribute("ToolName")
+    if type(toolName) ~= "string" then return nil end
+    return normalizeName(toolName)
+end
+
+local function scanLootTargets()
+    local masks, books = {}, {}
+    local map = Workspace:FindFirstChild("Map") or Workspace
+    local stack = {map}
+    local top = 1
+    local visited = 0
+    while top > 0 do
+        local node = stack[top]
+        stack[top] = nil
+        top -= 1
+        visited += 1
+        if visited % 3000 == 0 then
+            task.wait()
+            if not isAlive() then return {}, {} end
+        end
+        local parent = node.Parent
+        if node:IsA("Model") and parent and parent.Name == "INTERACTIVE" then
+            local key = lootKeyOf(node)
+            if key == "impostormask" then
+                table.insert(masks, node)
+            elseif key == "deathnote" then
+                table.insert(books, node)
+            end
+        end
+        for _, child in node:GetChildren() do
+            top += 1
+            stack[top] = child
+        end
+    end
+    return masks, books
+end
+
+local function ensureLootTargets()
+    local now = os.clock()
+    if now < lootNextScanAt then return end
+    local masks, books = scanLootTargets()
+    if #masks > 0 or #books > 0 then
+        lootTargets.mask = masks
+        lootTargets.book = books
+        lootNextScanAt = os.clock() + 60
+    else
+        lootNextScanAt = os.clock() + 5
+    end
+end
+
+local function nearestAvailableLoot(list, root)
+    local now = os.clock()
+    local best, bestDistance
+    for _, model in list do
+        if model.Parent and model:GetAttribute("Available") ~= false and now >= (lootRetryAt[model] or 0) then
+            local distance = (model:GetPivot().Position - root.Position).Magnitude
+            if not bestDistance or distance < bestDistance then
+                best, bestDistance = model, distance
+            end
+        end
+    end
+    return best
+end
+
+local LootOffsets = {
+    Vector3.new(0, 3, 0),
+    Vector3.new(0, 2, 2.5),
+    Vector3.new(0, 2, -2.5),
+    Vector3.new(2.5, 2, 0),
+    Vector3.new(-2.5, 2, 0)
+}
+
+local function collectLootTarget(model, kind, root)
+    local origin = root.CFrame
+    local humanoid = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+    local active = {root = root, origin = origin, prompt = nil, humanoid = humanoid}
+    Runtime.active = active
+    local collected = false
+    local fireProblem
+
+    local function hasItem()
+        if kind == "mask" then
+            return hasMaskTool()
+        end
+        return hasDeathNote()
+    end
+
+    local function allowed()
+        if not isAlive() then return false end
+        if kind == "mask" then
+            return autoMask and not hasMaskTool()
+        end
+        return autoDeathBook and not hasDeathNote()
+    end
+
+    local ok, problem = pcall(function()
+        local pickup = getPickupLootable()
+        if not pickup then return end
+        leaveSeat(humanoid)
+        for _, offset in LootOffsets do
+            if not allowed() or not model.Parent or model:GetAttribute("Available") == false or not root.Parent then break end
+            local spot = model:GetPivot().Position + offset
+            root.CFrame = CFrame.new(spot)
+            root.AssemblyLinearVelocity = Vector3.zero
+            root.AssemblyAngularVelocity = Vector3.zero
+            task.wait(0.12)
+            if not allowed() or not model.Parent or model:GetAttribute("Available") == false or not root.Parent then break end
+            local fireOk, fireErr = pcall(function()
+                pickup.Fire(model)
+            end)
+            if not fireOk then
+                fireProblem = fireErr
+                break
+            end
+            local deadline = os.clock() + 0.75
+            while os.clock() < deadline do
+                if hasItem() then
+                    collected = true
+                    break
+                end
+                if not model.Parent or model:GetAttribute("Available") == false then
+                    collected = hasItem()
+                    break
+                end
+                if not allowed() then break end
+                if root.Parent then
+                    root.CFrame = CFrame.new(spot)
+                end
+                task.wait(0.05)
+            end
+            if collected then break end
+        end
+    end)
+
+    if root.Parent then
+        pcall(function()
+            root.CFrame = origin
+        end)
+    end
+    if Runtime.active == active then
+        Runtime.active = nil
+    end
+    if not ok then
+        warn("Falha ao pegar item: " .. tostring(problem))
+        lootRetryAt[model] = os.clock() + 1.0
+        return false
+    end
+    if collected then
+        lootRetryAt[model] = nil
+        notify("Itens", kind == "mask" and "Máscara coletada!" or "Death Book coletado!")
+        return true
+    end
+    if fireProblem and not lootWarned[model] then
+        lootWarned[model] = true
+        warn("Falha ao disparar coleta: " .. tostring(fireProblem))
+    end
+    lootRetryAt[model] = os.clock() + 0.8
+    return false
+end
+
+local function tryCollectLoot(root)
+    if not autoMask and not autoDeathBook then return false end
+    local needMask = autoMask and not hasMaskTool()
+    local needBook = autoDeathBook and not hasDeathNote()
+    if not needMask and not needBook then return false end
+    ensureLootTargets()
+    if needMask then
+        local model = nearestAvailableLoot(lootTargets.mask, root)
+        if model then
+            collectLootTarget(model, "mask", root)
+            return true
+        end
+    end
+    if needBook then
+        local model = nearestAvailableLoot(lootTargets.book, root)
+        if model then
+            collectLootTarget(model, "book", root)
+            return true
+        end
+    end
+    return false
+end
+
 local function deposit()
     if not autoDeposit or not BattlepassController then return false end
     local npcFolder = Workspace:FindFirstChild("NPCS")
@@ -516,6 +785,8 @@ local function cleanup()
     Runtime.alive = false
     running = false
     holdRunning = false
+    autoMask = false
+    autoDeathBook = false
     local active = Runtime.active
     Runtime.active = nil
     if active then
@@ -541,7 +812,7 @@ end
 
 task.spawn(function()
     while isAlive() and not Fluent.Unloaded do
-        if running or holdRunning then
+        if running or holdRunning or autoMask or autoDeathBook then
             local success, problem = pcall(function()
                 local root = rootPart()
                 if not root then
@@ -558,6 +829,8 @@ task.spawn(function()
                     end
                 elseif #drops > 0 then
                     collectDrop(nearestDrop(drops, root))
+                elseif (autoMask or autoDeathBook) and tryCollectLoot(root) then
+                    -- item raro tratado nesta volta
                 elseif #pickups > 0 then
                     collect(nearestPickup(pickups, root))
                 else
