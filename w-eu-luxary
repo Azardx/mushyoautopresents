@@ -66,6 +66,7 @@ end
 
 local Window = Frequency:CreateWindow({
     Title = "MushYO Christmas",
+    Version = "Feito por Luxary",
     Theme = "Carbon",
     Size = UDim2.fromOffset(620, 430),
     ToggleKey = Enum.KeyCode.LeftAlt,
